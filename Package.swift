@@ -15,6 +15,11 @@ let package = Package(
             // It's cosmetic here (app icon + accent override); excluding it lets the build run
             // on Command Line Tools alone. Dev builds get a generic icon and the system accent.
             exclude: ["Assets.xcassets"]
+        ),
+        .testTarget(
+            name: "MacColiTests",
+            dependencies: ["MacColi"],
+            path: "Tests"
         )
     ]
 )

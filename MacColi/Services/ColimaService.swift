@@ -188,20 +188,33 @@ struct ColimaService {
             if indent <= keyIndent! { break }
             guard let colon = trimmed.firstIndex(of: ":") else { continue }
             let host = trimmed[..<colon].trimmingCharacters(in: .whitespaces)
-            var rest = trimmed[trimmed.index(after: colon)...]
-            if let hash = rest.firstIndex(of: "#") { rest = rest[..<hash] }
-            let target = rest.trimmingCharacters(in: .whitespaces)
+            let target = scalarText(trimmed[trimmed.index(after: colon)...])
             if !host.isEmpty, !target.isEmpty { pairs.append((host, target)) }
         }
         return pairs
     }
 
-    /// Returns the value following `key:` on a single line, comment-stripped.
-    private static func scalarValue(of line: Substring, key: String) -> String? {
-        var value = line.dropFirst(key.count + 1)
-        if let hash = value.firstIndex(of: "#") { value = value[..<hash] }
-        let trimmed = value.trimmingCharacters(in: .whitespaces)
-        return trimmed.isEmpty ? nil : trimmed
+    /// Returns the value following `key:` on a single line, unquoted and
+    /// comment-stripped. Nil when the value is empty — including an explicit
+    /// empty string (`""` / `''`). Internal (not private) for unit tests.
+    static func scalarValue(of line: Substring, key: String) -> String? {
+        let text = scalarText(line.dropFirst(key.count + 1))
+        return text.isEmpty ? nil : text
+    }
+
+    /// The text of a raw YAML scalar (everything after the `key:`). A quoted
+    /// scalar yields the contents between its quotes, so `""` is the empty
+    /// string rather than two literal quote characters and a `#` inside the
+    /// quotes is kept; a plain scalar is cut at an inline `#` comment.
+    private static func scalarText(_ raw: Substring) -> String {
+        let value = raw.drop(while: { $0 == " " || $0 == "\t" })
+        if let quote = value.first, quote == "\"" || quote == "'" {
+            let body = value.dropFirst()
+            if let close = body.firstIndex(of: quote) { return String(body[..<close]) }
+        }
+        var plain = value
+        if let hash = plain.firstIndex(of: "#") { plain = plain[..<hash] }
+        return plain.trimmingCharacters(in: .whitespaces)
     }
 
     func start(_ config: ColimaConfig) async throws {
