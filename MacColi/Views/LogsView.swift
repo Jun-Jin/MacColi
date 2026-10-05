@@ -38,7 +38,12 @@ struct LogsView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Logs · \(container.displayName)").font(.headline)
+                // Split so only the name is selectable: a triple-click or ⌘A then
+                // copies the bare container name, without the "Logs ·" prefix.
+                HStack(spacing: 4) {
+                    Text("Logs ·").font(.headline)
+                    SelectableLabel(text: container.displayName)
+                }
                 Spacer()
                 Toggle("Follow", isOn: $follow)
                     .toggleStyle(.switch)
