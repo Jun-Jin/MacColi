@@ -4,6 +4,23 @@ All notable changes to MacColi, newest first. Each version is also published on
 the [GitHub releases page](https://github.com/Jun-Jin/MacColi/releases) with the
 notarized `.dmg`/`.zip` artifacts.
 
+## v0.7.5
+
+- 📜 **Following a chatty container no longer slows the app down** — the log
+  pane used to re-render its whole backlog (up to ~5,500 lines) several times
+  a second, which made the entire app sluggish once the buffer filled. Logs
+  now append incrementally, so the cost no longer grows with the backlog.
+  Selection across lines keeps working while streaming, auto-scroll pauses
+  while you are scrolled up, and the find bar (⌘F) works in the log pane.
+- 📋 **The container name in the log window can be selected and copied** —
+  drag across the name in the window's header to select any part of it
+  (double-click for a word, triple-click for the whole name), copy with ⌘C,
+  or drag the selection straight into another app such as Terminal.
+- 🐛 **Quoted values in `colima.yaml` are read correctly** — a quoted scalar
+  was read with its quotes, so `hostname: ""` was passed to Start as a literal
+  `""` hostname. Quoted values now yield their contents (an empty string
+  counts as unset), and a `#` inside quotes is no longer treated as a comment.
+
 ## v0.7.4
 
 - ⚡ **Bulk container actions run in parallel** — Select → Start/Stop/Restart/
