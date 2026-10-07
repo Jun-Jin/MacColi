@@ -4,6 +4,15 @@ All notable changes to MacColi, newest first. Each version is also published on
 the [GitHub releases page](https://github.com/Jun-Jin/MacColi/releases) with the
 notarized `.dmg`/`.zip` artifacts.
 
+## v0.7.6
+
+- ▶️ **Start All / Stop All in the Containers panel** — the bottom bar is now
+  always visible. Outside Select mode it offers Start All (starts every stopped
+  container) and Stop All (stops every running one) on the right, scoped to the
+  panel you are viewing — all containers, or just the current list. The Select
+  button has moved into the same bar on the left; pressing it swaps the bar for
+  the bulk-action controls, with Done in the same spot to return.
+
 ## v0.7.5
 
 - 📜 **Following a chatty container no longer slows the app down** — the log
