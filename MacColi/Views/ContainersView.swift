@@ -95,8 +95,10 @@ struct ContainersView: View {
         .navigationTitle(list?.name ?? "Containers")
         .searchable(text: $search, isPresented: $searchPresented, placement: .toolbar, prompt: "Filter containers")
         .onChange(of: state.findRequestToken) { searchPresented = true }
+        // The bottom bar is always present: Select mode swaps in the bulk-action
+        // bar, otherwise it carries the panel-wide Start All / Stop All controls.
         .safeAreaInset(edge: .bottom) {
-            if selectMode { bulkBar }
+            if selectMode { bulkBar } else { statusBar }
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -108,13 +110,6 @@ struct ContainersView: View {
                 .pickerStyle(.segmented)
                 .fixedSize()
                 .disabled(selectMode)
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button(selectMode ? "Done" : "Select") {
-                    selectMode.toggle()
-                    if !selectMode { selection.removeAll() }
-                }
-                .disabled(!state.colimaState.isRunning || state.containers.isEmpty)
             }
             RefreshButton()
         }
@@ -150,6 +145,7 @@ struct ContainersView: View {
     @ViewBuilder
     private var bulkBar: some View {
         SelectionBar(count: selected.count, total: filtered.count,
+                     onDone: endSelect,
                      onSelectAll: { selection = Set(filtered.map(\.id)) },
                      onClear: { selection.removeAll() }) {
             Button("Start") { state.startContainers(selected) }
@@ -158,6 +154,40 @@ struct ContainersView: View {
             addToListMenu
             Button(list == nil ? "Remove" : "Remove…", role: .destructive) { confirmRemove = true }
         }
+    }
+
+    /// Always-on bottom bar outside Select mode: Select on the left (where the
+    /// bulk bar's Done lands, so the toggle stays put) and Start All / Stop All
+    /// on the right. "All" means the panel's scope (`base`: every container, or
+    /// the current list's members), not the search or status filter, so the
+    /// buttons stay usable while e.g. the Stopped filter is active. Each button
+    /// only targets the containers it would actually change, and is disabled
+    /// when there are none or while a bulk action is already running. The
+    /// running/stopped counts are not repeated here; the toolbar's status
+    /// picker already shows them.
+    @ViewBuilder
+    private var statusBar: some View {
+        let running = base.filter(\.isRunning)
+        let stopped = base.filter { !$0.isRunning }
+        HStack(spacing: 12) {
+            Button("Select") { selectMode = true }
+                .disabled(!state.colimaState.isRunning || base.isEmpty)
+
+            Spacer()
+
+            HStack(spacing: 8) {
+                Button("Start All") { state.startContainers(stopped) }
+                    .disabled(stopped.isEmpty)
+                    .help(stopped.isEmpty ? "No stopped containers"
+                                          : "Start \(stopped.count) stopped container\(stopped.count == 1 ? "" : "s")")
+                Button("Stop All") { state.stopContainers(running) }
+                    .disabled(running.isEmpty)
+                    .help(running.isEmpty ? "No running containers"
+                                          : "Stop \(running.count) running container\(running.count == 1 ? "" : "s")")
+            }
+            .disabled(!state.colimaState.isRunning || state.isBusy)
+        }
+        .bottomBar()
     }
 
     /// "Add to List" bulk action: create a new list from the selection, or fold it
