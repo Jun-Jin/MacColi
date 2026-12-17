@@ -264,6 +264,51 @@ struct ColimaService {
         try await cli.run("colima", ["start", profile], environment: cli.colimaEnvironment())
     }
 
+    // MARK: - Disk usage
+
+    /// Fill level of the VM filesystem that holds the runtime's data, read with
+    /// `df` over `colima ssh`. The runtime's data directory lives on Colima's
+    /// data disk (separate from the root disk), so measuring `/` alone would
+    /// miss what images and volumes actually consume. `/` is listed second as a
+    /// fallback: when the data directory is missing, `df` reports an error for
+    /// it but still prints the `/` row (exit status is non-zero, so read stdout
+    /// regardless). Passing paths as plain argv keeps this free of shell quoting.
+    func diskUsage(profile: String, runtime: String?) async -> VMDiskUsage? {
+        let dataDir: String
+        switch runtime.flatMap(ContainerRuntime.init(rawValue:)) {
+        case .containerd: dataDir = "/var/lib/containerd"
+        case .incus: dataDir = "/var/lib/incus"
+        default: dataDir = "/var/lib/docker"
+        }
+        guard let result = try? await cli.runRaw(
+            "colima", ["ssh", "--profile", profile, "--", "df", "-P", "-k", dataDir, "/"],
+            environment: cli.colimaEnvironment()) else { return nil }
+        return VMDiskUsage.parse(dfOutput: result.stdout)
+    }
+
+    /// Bytes the profile's VM disks actually occupy on the Mac. The images are
+    /// sparse, so this is the allocated size, not the apparent (maximum) size,
+    /// and it can exceed the in-VM usage: blocks freed inside the VM aren't
+    /// always returned to the host. Counts the data disk (`_lima/_disks/<vm>`,
+    /// Colima ≥ 0.6) and the root disk (`_lima/<vm>/diffdisk`). Nil when
+    /// neither file is found.
+    func hostDiskBytes(profile: String) -> Int64? {
+        let lima = (Self.colimaHome() as NSString).appendingPathComponent("_lima")
+        // Colima names the Lima instance `colima` for the default profile and
+        // `colima-<profile>` otherwise.
+        let vm = profile == "default" ? "colima" : "colima-\(profile)"
+        let candidates = [
+            "\(lima)/_disks/\(vm)/datadisk",
+            "\(lima)/\(vm)/diffdisk",
+        ]
+        let sizes = candidates.compactMap { path -> Int64? in
+            let values = try? URL(fileURLWithPath: path)
+                .resourceValues(forKeys: [.totalFileAllocatedSizeKey])
+            return values?.totalFileAllocatedSize.map(Int64.init)
+        }
+        return sizes.isEmpty ? nil : sizes.reduce(0, +)
+    }
+
     func stop(profile: String) async throws {
         try await cli.run("colima", ["stop", profile], environment: cli.colimaEnvironment())
     }

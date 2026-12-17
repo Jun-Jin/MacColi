@@ -192,6 +192,16 @@ struct DockerService {
                           environment: env())
     }
 
+    /// Per-category disk usage (`docker system df`): images, containers, local
+    /// volumes, and build cache, each with its reclaimable share. Computing
+    /// volume sizes walks every volume, so this can take seconds on a busy VM;
+    /// call it on demand, not from the refresh loop.
+    func diskUsage() async throws -> [DockerDiskUsageEntry] {
+        let out = try await cli.run("docker", ["system", "df", "--format", "{{json .}}"],
+                                    environment: env())
+        return JSONLines.decode(DockerDiskUsageEntry.Raw.self, from: out).map(DockerDiskUsageEntry.init)
+    }
+
     // MARK: Exec
 
     /// Opens an interactive shell inside the container in Terminal.app.

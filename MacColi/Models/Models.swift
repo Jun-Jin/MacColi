@@ -314,3 +314,85 @@ struct VMUsage: Equatable {
     var cpuFraction: Double { cpuCoresTotal > 0 ? cpuCoresUsed / Double(cpuCoresTotal) : 0 }
     var memFraction: Double { memTotalBytes > 0 ? Double(memUsedBytes) / Double(memTotalBytes) : 0 }
 }
+
+// MARK: - Disk usage
+
+/// Fill level of the filesystem holding the container runtime's data inside the
+/// VM, parsed from `df -P -k` run over `colima ssh`. This — not the allocated
+/// size `colima list` reports — is what decides when pulls and builds start
+/// failing with "no space left on device".
+struct VMDiskUsage: Equatable {
+    let totalBytes: Int64
+    let usedBytes: Int64
+    let availableBytes: Int64
+
+    /// Used share as `df` computes its Use% column: used / (used + available).
+    /// Root-reserved blocks count as neither, so this reaches 1.0 exactly when
+    /// unprivileged writes start failing.
+    var fraction: Double {
+        let usable = usedBytes + availableBytes
+        return usable > 0 ? Double(usedBytes) / Double(usable) : 0
+    }
+
+    /// Parses POSIX `df -P -k` output and returns the first filesystem row.
+    /// Columns: Filesystem, 1024-blocks, Used, Available, Capacity, Mounted on.
+    /// Counted from the right so a filesystem name with spaces still parses.
+    static func parse(dfOutput: String) -> VMDiskUsage? {
+        for line in dfOutput.split(whereSeparator: \.isNewline).dropFirst() {
+            let cols = line.split(whereSeparator: \.isWhitespace)
+            guard cols.count >= 6 else { continue }
+            let n = cols.count
+            guard let blocks = Int64(cols[n - 5]),
+                  let used = Int64(cols[n - 4]),
+                  let avail = Int64(cols[n - 3]) else { continue }
+            return VMDiskUsage(totalBytes: blocks * 1024, usedBytes: used * 1024,
+                               availableBytes: avail * 1024)
+        }
+        return nil
+    }
+}
+
+/// One row of `docker system df` (Images, Containers, Local Volumes, Build Cache).
+struct DockerDiskUsageEntry: Equatable, Identifiable {
+    let type: String
+    let totalCount: Int
+    let sizeBytes: Int64
+    let reclaimableBytes: Int64
+
+    var id: String { type }
+
+    /// Decodes one `docker system df --format '{{json .}}'` line. Docker emits
+    /// every field as a display string, e.g. `"Reclaimable": "1.2GB (48%)"`.
+    struct Raw: Decodable {
+        let type: String
+        let totalCount: String
+        let size: String
+        let reclaimable: String
+
+        enum CodingKeys: String, CodingKey {
+            case type = "Type"
+            case totalCount = "TotalCount"
+            case size = "Size"
+            case reclaimable = "Reclaimable"
+        }
+    }
+
+    init(type: String, totalCount: Int, sizeBytes: Int64, reclaimableBytes: Int64) {
+        self.type = type
+        self.totalCount = totalCount
+        self.sizeBytes = sizeBytes
+        self.reclaimableBytes = reclaimableBytes
+    }
+
+    init(_ raw: Raw) {
+        // Drop the trailing " (48%)" before parsing the size.
+        let reclaim = raw.reclaimable.split(separator: "(").first.map(String.init) ?? raw.reclaimable
+        self.init(type: raw.type,
+                  totalCount: Int(raw.totalCount) ?? 0,
+                  sizeBytes: Format.parseBytes(raw.size) ?? 0,
+                  reclaimableBytes: Format.parseBytes(reclaim) ?? 0)
+    }
+
+    /// Shorter label for the popover ("Local Volumes" → "Volumes").
+    var label: String { type == "Local Volumes" ? "Volumes" : type }
+}

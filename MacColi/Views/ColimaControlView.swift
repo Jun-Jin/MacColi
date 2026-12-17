@@ -44,6 +44,7 @@ struct ColimaControlView: View {
                 Text("\(instance.cpus ?? 0) CPU · \(Format.bytes(instance.memory)) · \(instance.runtime ?? "—")")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                DiskUsageRow(confirmPrune: $confirmPrune)
             }
 
             controls

@@ -11,6 +11,10 @@ Lives in the menu bar with a full dashboard window:
 
 - **VM lifecycle & settings** — start / stop / restart Colima, live status, and
   configure CPUs, memory, disk, and runtime (docker / containerd / incus).
+- **Disk usage** — a fill bar in the sidebar shows how full the VM disk is
+  (orange at 80 %, red at 90 %). Click it for a breakdown by images,
+  containers, volumes, and build cache with reclaimable space, the disk
+  images' real size on the Mac, and a shortcut to **Clean Up**.
 - **Containers** — list, run from an image, start / stop / restart / remove, open
   a shell, and opt-in live CPU/memory monitoring. Click a row to open its logs in
   a resizable window (its size is remembered) with an opt-in live tail

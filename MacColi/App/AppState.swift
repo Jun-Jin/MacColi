@@ -36,6 +36,16 @@ final class AppState {
     private(set) var vmCPUHistory: [Double] = []
     private(set) var vmMemHistory: [Double] = []
 
+    // VM disk usage. `vmDisk` (in-VM `df`) and `hostDiskBytes` (the sparse disk
+    // images' real size on the Mac) ride the main refresh, throttled to
+    // `diskCheckInterval` since each read is a `colima ssh` round-trip.
+    // `dockerDiskUsage` (`docker system df`) is slower still, so it loads only
+    // on demand when the disk popover opens.
+    private(set) var vmDisk: VMDiskUsage?
+    private(set) var hostDiskBytes: Int64?
+    private(set) var dockerDiskUsage: [DockerDiskUsageEntry]?
+    private(set) var isLoadingDockerDiskUsage = false
+
     // User switch for live monitoring. While off, the stats loop never runs, so
     // there is zero `docker stats` cost — and the summary/sparklines disappear.
     // Deliberately starts off every launch (not persisted): monitoring is an
@@ -155,6 +165,9 @@ final class AppState {
     // launch (see refresh()); set eagerly by an explicit selection so a profile
     // the user just created isn't "corrected" away before its first start.
     @ObservationIgnored private var didReconcileProfile = false
+    // When the VM disk was last measured; nil forces the next refresh to read it.
+    @ObservationIgnored private var lastDiskCheck: Date?
+    @ObservationIgnored private static let diskCheckInterval: TimeInterval = 60
 
     init() {
         let d = UserDefaults.standard
@@ -409,6 +422,40 @@ final class AppState {
         } else {
             clearResources()
         }
+        await refreshDiskUsage()
+    }
+
+    /// Re-measures the VM disk, at most once per `diskCheckInterval` unless
+    /// `force`d. Independent of `dockerInstalled`: `df` runs over `colima ssh`,
+    /// so it works for every runtime. Keeps the last reading if one fails.
+    func refreshDiskUsage(force: Bool = false) async {
+        guard case .running(let instance) = colimaState else { return }
+        if !force, let last = lastDiskCheck,
+           Date.now.timeIntervalSince(last) < Self.diskCheckInterval { return }
+        lastDiskCheck = .now
+        let target = profile
+        let usage = await colima.diskUsage(profile: target, runtime: instance.runtime)
+        // Drop a reading that finished after a profile switch or a stop.
+        guard target == profile, colimaState.isRunning else { return }
+        if let usage { vmDisk = usage }
+        hostDiskBytes = colima.hostDiskBytes(profile: target)
+    }
+
+    /// Loads the `docker system df` breakdown for the disk popover, and
+    /// re-measures the VM disk alongside it so both are current when shown.
+    /// Docker runtime only: for containerd/incus there's no Colima docker
+    /// socket, and the docker CLI would fall back to some other daemon.
+    func loadDockerDiskUsage() async {
+        guard case .running(let instance) = colimaState, !isLoadingDockerDiskUsage else { return }
+        let wantsBreakdown = dockerInstalled && instance.runtime == ContainerRuntime.docker.rawValue
+        isLoadingDockerDiskUsage = true
+        defer { isLoadingDockerDiskUsage = false }
+        let target = profile
+        async let breakdown = wantsBreakdown ? (try? await docker.diskUsage()) : nil
+        await refreshDiskUsage(force: true)
+        let result = await breakdown
+        guard target == profile, colimaState.isRunning else { return }
+        if let result { dockerDiskUsage = result }
     }
 
     /// Seeds the editable Settings fields from the real VM the first time an
@@ -510,6 +557,10 @@ final class AppState {
         volumes = []
         networks = []
         clearStats()
+        vmDisk = nil
+        hostDiskBytes = nil
+        dockerDiskUsage = nil
+        lastDiskCheck = nil
     }
 
     private func clearStats() {
@@ -732,6 +783,9 @@ final class AppState {
             do {
                 let report = try await docker.systemPrune(until: "24h")
                 await refreshResources()
+                // The breakdown is stale now; it reloads when the popover reopens.
+                dockerDiskUsage = nil
+                await refreshDiskUsage(force: true)
                 infoMessage = Self.reclaimedSummary(from: report)
             } catch {
                 errorMessage = describe(error)
