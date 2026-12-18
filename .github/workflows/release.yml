@@ -7,24 +7,177 @@ name: Release
 # repository secrets. The build is deterministic: the signing identity and
 # Team ID are autodetected from the keychain and the version from Info.plist.
 #
-# Triggers:
-#   - push a tag like `v0.1.0`  → builds and publishes a GitHub Release
-#   - manual "Run workflow"     → builds and uploads artifacts only (no Release)
+# Trigger: manual "Run workflow" on the default branch, with two optional inputs:
+#   - `version` (X.Y.Z or vX.Y.Z) releases exactly that version;
+#   - `bump` (patch | minor | major, default patch) is used when `version` is
+#     empty and increments that part of the latest `vX.Y.Z` tag, resetting the
+#     parts after it: 0.7.6 → 0.7.7 (patch), 0.8.0 (minor), 1.0.0 (major).
+# One run does the whole release:
+#   1. resolve the version and make sure its tag is still free
+#   2. bump MARKETING_VERSION / CURRENT_PROJECT_VERSION in project.pbxproj and
+#      add a `## vX.Y.Z` entry to docs/RELEASE_NOTES.md (committed locally)
+#   3. build · sign · notarize · staple · package
+#   4. push the commit and the new tag, publish the GitHub Release, bump the cask
+# The commit and tag are only pushed after the build succeeded, so a failed
+# build leaves the repository untouched and the same version can be retried.
+#
+# Pushing a tag by hand no longer triggers anything: a tag pushed with the
+# default GITHUB_TOKEN cannot start another workflow, so the tag is created
+# here, inside the run that also builds and releases it.
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release (X.Y.Z or vX.Y.Z). Empty = use 'bump' below."
+        required: false
+        type: string
+      bump:
+        description: "Part to increment when 'version' is empty"
+        required: false
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
 
 permissions:
-  contents: write # needed to create the Release on tag builds
+  contents: write # push the version commit + tag, create the Release
+
+# Two releases racing would resolve the same "next" version; queue them instead.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: macos-15
     steps:
+      # Full history + tags: the version is derived from the latest tag and the
+      # release-notes entry from the commits since it.
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # Decide the version and reserve its tag name. The input is read from the
+      # environment (never interpolated into the script) and must be X.Y.Z or
+      # vX.Y.Z; with no version the latest vX.Y.Z tag gets the part selected by
+      # `bump` incremented and the lower parts reset to 0 (falling back to the
+      # project's MARKETING_VERSION when the repository has no tags yet). Fails
+      # early if the tag already exists.
+      - name: Resolve version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_BUMP: ${{ inputs.bump }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+              echo "Releases must be run from $DEFAULT_BRANCH (got $GITHUB_REF)" >&2
+              exit 1
+          fi
+
+          PBXPROJ="MacColi.xcodeproj/project.pbxproj"
+          PREV_TAG="$(git tag --list 'v*' --sort=-v:refname \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+
+          REQUESTED="$(tr -d '[:space:]' <<<"$INPUT_VERSION")"
+          if [[ -n "$REQUESTED" ]]; then
+              if [[ ! "$REQUESTED" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                  echo "Invalid version '$REQUESTED' — expected X.Y.Z or vX.Y.Z" >&2
+                  exit 1
+              fi
+              VERSION="${REQUESTED#v}"
+          else
+              BASE="${PREV_TAG#v}"
+              if [[ -z "$BASE" ]]; then
+                  BASE="$(sed -n -E 's/.*MARKETING_VERSION = ([0-9]+\.[0-9]+\.[0-9]+);.*/\1/p' "$PBXPROJ" | head -n 1)"
+              fi
+              if [[ ! "$BASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                  echo "Cannot determine the previous version to increment" >&2
+                  exit 1
+              fi
+              IFS=. read -r MAJOR MINOR PATCH <<<"$BASE"
+              case "${INPUT_BUMP:-patch}" in
+                  major) VERSION="$((MAJOR + 1)).0.0" ;;
+                  minor) VERSION="$MAJOR.$((MINOR + 1)).0" ;;
+                  patch) VERSION="$MAJOR.$MINOR.$((PATCH + 1))" ;;
+                  *) echo "Invalid bump '$INPUT_BUMP' — expected patch, minor or major" >&2
+                     exit 1 ;;
+              esac
+          fi
+          TAG="v$VERSION"
+
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null \
+              || [[ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]]; then
+              echo "Tag $TAG already exists — pick another version" >&2
+              exit 1
+          fi
+
+          echo "Previous tag: ${PREV_TAG:-<none>}"
+          echo "Releasing:    $TAG"
+          {
+              echo "VERSION=$VERSION"
+              echo "TAG=$TAG"
+              echo "PREV_TAG=$PREV_TAG"
+              echo "DEFAULT_BRANCH=$DEFAULT_BRANCH"
+          } >> "$GITHUB_ENV"
+
+      # Write the version into the project and the release notes, then commit
+      # and tag locally (pushed later, once the build has succeeded).
+      #   • MARKETING_VERSION is set to the release version and
+      #     CURRENT_PROJECT_VERSION (the build number, which must grow with every
+      #     notarized upload) is incremented, in every build configuration.
+      #   • docs/RELEASE_NOTES.md gets a `## vX.Y.Z` section above the newest
+      #     one, listing the commit subjects since the previous tag. A section
+      #     written by hand beforehand is kept as-is.
+      - name: Bump version and release notes
+        run: |
+          set -euo pipefail
+          PBXPROJ="MacColi.xcodeproj/project.pbxproj"
+          NOTES_FILE="docs/RELEASE_NOTES.md"
+
+          BUILD="$(sed -n -E 's/.*CURRENT_PROJECT_VERSION = ([0-9]+);.*/\1/p' "$PBXPROJ" | sort -n | tail -n 1)"
+          if [[ -z "$BUILD" ]]; then
+              echo "No CURRENT_PROJECT_VERSION in $PBXPROJ" >&2
+              exit 1
+          fi
+          NEW_BUILD="$((BUILD + 1))"
+          sed -i '' -E "s/(MARKETING_VERSION = )[^;]+;/\1$VERSION;/g" "$PBXPROJ"
+          sed -i '' -E "s/(CURRENT_PROJECT_VERSION = )[0-9]+;/\1$NEW_BUILD;/g" "$PBXPROJ"
+          echo "MARKETING_VERSION       → $VERSION"
+          echo "CURRENT_PROJECT_VERSION → $NEW_BUILD"
+
+          if grep -qE "^## $TAG[[:space:]]*$" "$NOTES_FILE"; then
+              echo "$NOTES_FILE already has a $TAG section — keeping it"
+          else
+              ENTRY="$RUNNER_TEMP/release-entry.md"
+              RANGE="HEAD"
+              if [[ -n "$PREV_TAG" ]]; then RANGE="$PREV_TAG..HEAD"; fi
+              {
+                  echo "## $TAG"
+                  echo
+                  git log --no-merges --reverse --format='- %s' "$RANGE" \
+                      | grep -vE '^- Bump version to ' || echo "- Maintenance release."
+              } > "$ENTRY"
+              # Insert above the first `## ` heading (newest first); append if
+              # the file has no version section yet.
+              awk -v entry="$ENTRY" '
+                  function emit(   line) { while ((getline line < entry) > 0) print line }
+                  !done && /^## / { emit(); print ""; done = 1 }
+                  { print }
+                  END { if (!done) { print ""; emit() } }
+              ' "$NOTES_FILE" > "$RUNNER_TEMP/release-notes.new"
+              mv "$RUNNER_TEMP/release-notes.new" "$NOTES_FILE"
+              echo "Added to $NOTES_FILE:"
+              cat "$ENTRY"
+          fi
+
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qam "Bump version to $VERSION"
+          git tag -a "$TAG" -m "MacColi $TAG"
 
       # MacColi.xcodeproj is objectVersion 77 (Xcode 16+ synchronized-folder
       # format); the image's default Xcode may be older and would fail with
@@ -126,8 +279,14 @@ jobs:
               exit 1
           fi
 
-          VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
+          # The built bundle must carry the version resolved above — it names
+          # the artifacts and the cask points at them.
+          BUILT_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
                       "$SRC_APP/Contents/Info.plist")"
+          if [[ "$BUILT_VERSION" != "$VERSION" ]]; then
+              echo "Built app is $BUILT_VERSION, expected $VERSION" >&2
+              exit 1
+          fi
           echo "Version:          $VERSION"
 
           # Stage a fresh copy so signing never mutates the DerivedData product.
@@ -187,17 +346,24 @@ jobs:
             dist/*.dmg
           if-no-files-found: error
 
+      # Publish the version commit and its tag together (atomic: both land or
+      # neither does). Runs only after a successful build, so a broken build
+      # never leaves a tag without a release behind.
+      - name: Push version commit and tag
+        run: |
+          set -euo pipefail
+          git push --atomic origin "HEAD:refs/heads/$DEFAULT_BRANCH" "refs/tags/$TAG"
+
       # Release body: the tag's `## vX.Y.Z` section of docs/RELEASE_NOTES.md
       # (up to the next `## ` heading, blank edges trimmed) when one exists,
       # followed by GitHub's auto-generated notes.
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           NOTES="$RUNNER_TEMP/release-notes.md"
-          awk -v heading="## $GITHUB_REF_NAME" '
+          awk -v heading="## $TAG" '
               /^## / { if (found) exit; sub(/[[:space:]]+$/, ""); found = ($0 == heading); next }
               found  { lines[++n] = $0 }
               END {
@@ -211,13 +377,13 @@ jobs:
           # kept; gh prepends a provided notes file to the generated notes.
           NOTES_ARGS=(--generate-notes)
           if [[ -s "$NOTES" ]]; then
-              echo "Using the $GITHUB_REF_NAME section of docs/RELEASE_NOTES.md"
+              echo "Using the $TAG section of docs/RELEASE_NOTES.md"
               NOTES_ARGS+=(--notes-file "$NOTES")
           else
-              echo "No $GITHUB_REF_NAME section in docs/RELEASE_NOTES.md — generating notes"
+              echo "No $TAG section in docs/RELEASE_NOTES.md — generating notes"
           fi
-          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.dmg \
-            --title "MacColi $GITHUB_REF_NAME" "${NOTES_ARGS[@]}"
+          gh release create "$TAG" dist/*.zip dist/*.dmg \
+            --title "MacColi $TAG" "${NOTES_ARGS[@]}"
 
       # Update the Homebrew cask in Jun-Jin/homebrew-maccoli to point at this
       # release. We hash the DMG we just built (authoritative — it's the exact
@@ -227,15 +393,13 @@ jobs:
       # rather than as a separate `on: release` workflow. HOMEBREW_TAP_TOKEN is
       # a PAT with Contents:write on the tap repo.
       - name: Bump Homebrew cask
-        if: startsWith(github.ref, 'refs/tags/')
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
           DMG="dist/MacColi-$VERSION.dmg"
           if [[ ! -f "$DMG" ]]; then
-              echo "Expected $DMG (from tag $GITHUB_REF_NAME) but it is missing" >&2
+              echo "Expected $DMG (from tag $TAG) but it is missing" >&2
               exit 1
           fi
           SHA="$(shasum -a 256 "$DMG" | awk '{print $1}')"
