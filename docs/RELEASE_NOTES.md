@@ -4,6 +4,12 @@ All notable changes to MacColi, newest first. Each version is also published on
 the [GitHub releases page](https://github.com/Jun-Jin/MacColi/releases) with the
 notarized `.dmg`/`.zip` artifacts.
 
+## v0.7.7
+
+- Show VM disk usage in the sidebar with a breakdown popover
+- Run the whole release from one manual workflow dispatch
+- Push the release commit with a deploy key
+
 ## v0.7.6
 
 - ▶️ **Start All / Stop All in the Containers panel** — the bottom bar is now
