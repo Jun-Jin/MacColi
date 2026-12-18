@@ -56,9 +56,15 @@ jobs:
     steps:
       # Full history + tags: the version is derived from the latest tag and the
       # release-notes entry from the commits since it.
+      #
+      # Checked out with a write deploy key (RELEASE_DEPLOY_KEY) instead of the
+      # default token: the "Protect main" ruleset only accepts pull requests,
+      # but lists deploy keys as a bypass actor, so the version commit pushed
+      # later in this job is accepted. The default GITHUB_TOKEN has no bypass.
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
 
       # Decide the version and reserve its tag name. The input is read from the
       # environment (never interpolated into the script) and must be X.Y.Z or
